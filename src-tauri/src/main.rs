@@ -1,20 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 fn main() {
+    let close_prompt = Arc::new(AtomicBool::new(false));
     tauri::Builder::default()
+        .on_window_event(move |window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                if close_prompt.swap(true, Ordering::AcqRel) { return; }
+                let window = window.clone();
+                let prompt = close_prompt.clone();
+                std::thread::spawn(move || {
+                    let close = window.dialog()
+                        .message("Antes de cerrar, verifica que guardaste el proyecto y sus cambios. ¿Cerrar eXe Rust Lab?")
+                        .title("Cerrar aplicación")
+                        .kind(MessageDialogKind::Warning)
+                        .buttons(MessageDialogButtons::OkCancel)
+                        .blocking_show();
+                    if close { let _ = window.destroy(); }
+                    prompt.store(false, Ordering::Release);
+                });
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let inspect = MenuItemBuilder::with_id("inspect", "Inspeccionar proyecto").build(app)?;
             let verify = MenuItemBuilder::with_id("verify", "Verificar integridad").build(app)?;
             let backup = MenuItemBuilder::with_id("backup", "Crear copia verificada").build(app)?;
+            let about = MenuItemBuilder::with_id("about", "Acerca de eXe Rust Lab").build(app)?;
             let tools = SubmenuBuilder::new(app, "Motor Rust").items(&[&inspect, &verify, &backup]).build()?;
-            app.set_menu(MenuBuilder::new(app).item(&tools).build()?)?;
+            let help = SubmenuBuilder::new(app, "Ayuda").item(&about).build()?;
+            app.set_menu(MenuBuilder::new(app).items(&[&tools, &help]).build()?)?;
             let busy = Arc::new(AtomicBool::new(false));
             app.on_menu_event(move |app, event| {
+                if event.id() == "about" {
+                    app.dialog().message(format!(
+                        "eXe Rust Lab {}\nEditor educativo sin conexión. Motor nativo Rust y Tauri.\nProyecto independiente de eXeLearning (Cedec-INTEF), AGPL-3.0-or-later.\nVersiones y código: github.com/soydarwinruiz/exe-rust\nConserva una copia de tus proyectos. La paridad con el editor original sigue en desarrollo.",
+                        env!("CARGO_PKG_VERSION")
+                    )).title("Acerca de eXe Rust Lab").show(|_| {});
+                    return;
+                }
                 let full = event.id() == "verify";
                 let copying = event.id() == "backup";
                 if event.id() != "inspect" && !full && !copying { return; }

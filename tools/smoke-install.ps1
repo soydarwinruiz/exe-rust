@@ -7,7 +7,10 @@ $setup = Start-Process -FilePath $installerPath -ArgumentList "/S /D=$installDir
 if ($setup.ExitCode -ne 0) { throw "NSIS exited with $($setup.ExitCode)" }
 $exe = Join-Path $installDir 'exe-rust-lab.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "Installed binary not found: $exe" }
+# Remote debugging is confined to the disposable CI process, not the release configuration.
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1'
 $proc = Start-Process -FilePath $exe -PassThru
+Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 try {
     $deadline = (Get-Date).AddSeconds(90)
     $ready = $false
@@ -21,7 +24,12 @@ try {
     Start-Sleep -Seconds 5
     $proc.Refresh()
     if ($proc.HasExited) { throw 'Application exited after window appeared' }
-    Write-Host 'Installer and window launch passed. Editor functionality is NOT validated by this smoke test.'
+    $proof = Join-Path $env:RUNNER_TEMP 'roundtrip.elpx'
+    & node tools/smoke-editor.cjs $proof
+    if ($LASTEXITCODE -ne 0) { throw 'Installed editor round-trip failed' }
+    & cargo run --release --manifest-path core/Cargo.toml -- verify $proof
+    if ($LASTEXITCODE -ne 0) { throw 'Saved ELPX integrity check failed' }
+    Write-Host 'Installer, editor round trip and native ZIP integrity check passed.'
 } finally {
     if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
 }

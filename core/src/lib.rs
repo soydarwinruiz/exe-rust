@@ -46,8 +46,15 @@ fn safe_name(name: &str) -> bool {
     let name = name.strip_suffix('/').unwrap_or(name);
     !name.is_empty() && name.split('/').all(|part| {
         !part.is_empty() && part != "." && part != ".." &&
-        !part.chars().any(|c| c == '\\' || c == ':' || c.is_control())
+        !part.ends_with(['.', ' ']) && !reserved_windows_name(part) &&
+        !part.chars().any(|c| matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*') || c.is_control())
     })
+}
+
+fn reserved_windows_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") ||
+        (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
 #[derive(Default)]
@@ -100,20 +107,23 @@ fn scan_xml(xml: &[u8], format: &Format) -> Result<Counts> {
 
 pub fn inspect(path: &Path, full: bool) -> Result<Report> {
     let file = File::open(path)?;
-    let archive_bytes = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    if !metadata.is_file() { return Err(invalid("Solo se admiten archivos regulares")); }
+    let archive_bytes = metadata.len();
     if archive_bytes > MAX_ARCHIVE { return Err(invalid("Archivo superior al límite de 2 GiB")); }
     let mut archive = ZipArchive::new(file)?;
     let entries = archive.len();
     if entries > MAX_ENTRIES { return Err(invalid("Demasiadas entradas ZIP")); }
     let mut names = HashSet::new();
     let mut files = HashSet::new();
+    let mut normalized_files = HashSet::new();
     let mut unpacked_bytes = 0u64;
     let mut resources = 0usize;
     let mut actual_total = 0u64;
     for i in 0..entries {
         let mut entry = archive.by_index(i)?;
         let name = entry.name().to_owned();
-        if !safe_name(&name) || !names.insert(name.trim_end_matches('/').to_owned()) {
+        if !safe_name(&name) || !names.insert(name.trim_end_matches('/').to_lowercase()) {
             return Err(invalid(format!("Ruta ZIP insegura o duplicada: {name}")));
         }
         if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
@@ -124,6 +134,7 @@ pub fn inspect(path: &Path, full: bool) -> Result<Report> {
         if unpacked_bytes > MAX_TOTAL { return Err(invalid("Contenido expandido superior a 4 GiB")); }
         if !entry.is_dir() {
             if name.starts_with("content/resources/") { resources += 1; }
+            normalized_files.insert(name.to_lowercase());
             files.insert(name);
             if full {
                 let limit = (MAX_TOTAL - actual_total).min(size);
@@ -132,6 +143,13 @@ pub fn inspect(path: &Path, full: bool) -> Result<Report> {
                 actual_total += n;
             }
         } else if size != 0 { return Err(invalid("Entrada de directorio con datos")); }
+    }
+    for name in &names {
+        for (index, _) in name.match_indices('/') {
+            if normalized_files.contains(&name[..index]) {
+                return Err(invalid(format!("Una ruta ZIP usa un archivo como directorio: {name}")));
+            }
+        }
     }
     let (format, xml_name) = if files.contains("content.xml") {
         (Format::Elpx, "content.xml")
@@ -160,6 +178,7 @@ pub fn inspect(path: &Path, full: bool) -> Result<Report> {
 pub fn backup(source: &Path, destination: &Path) -> Result<Report> {
     let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut input = File::open(source)?;
+    if !input.metadata()?.is_file() { return Err(invalid("Solo se admiten archivos regulares")); }
     if input.metadata()?.len() > MAX_ARCHIVE { return Err(invalid("Archivo superior a 2 GiB")); }
     let mut temp = NamedTempFile::new_in(parent)?;
     let bytes = io::copy(&mut Read::by_ref(&mut input).take(MAX_ARCHIVE + 1), &mut temp)?;
@@ -207,6 +226,41 @@ mod tests {
         fixture(&p, &[("content.xml", XML)]);
         backup(&p, &q).unwrap(); assert_eq!(std::fs::read(&p).unwrap(), std::fs::read(&q).unwrap());
         std::fs::write(&q, b"do not overwrite").unwrap(); assert!(backup(&p, &q).is_err()); assert_eq!(std::fs::read(&q).unwrap(), b"do not overwrite");
+    }
+    #[test] fn rejects_conflicting_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("p.elpx");
+        fixture(&p, &[("content.xml", XML), ("Asset.png", b"a"), ("asset.png", b"b")]);
+        assert!(inspect(&p, false).is_err());
+        fixture(&p, &[("content.xml", XML), ("content", b"a"), ("content/resources/p.png", b"b")]);
+        assert!(inspect(&p, false).is_err());
+    }
+    #[test] fn rejects_windows_reserved_and_ambiguous_names() {
+        for s in ["con.txt", "aux", "images/LPT1.jpg", "a. ", "x./file.png", "bad?name.png", "NUL.txt", "a|b"] {
+            assert!(!safe_name(s), "{s}");
+        }
+        assert!(safe_name("images/concept.png"));
+        assert!(safe_name("images/Área de ciencias.png"));
+    }
+    #[test] fn catches_crc_damage_without_overwriting() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("p.elpx");
+        let mut zip = ZipWriter::new(File::create(&p).unwrap());
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("content.xml", options).unwrap();
+        zip.write_all(XML).unwrap();
+        zip.start_file("content/resources/proof.txt", options).unwrap();
+        zip.write_all(b"CRC_TEST_PAYLOAD_923771").unwrap();
+        zip.finish().unwrap();
+        let mut bytes = std::fs::read(&p).unwrap();
+        let start = bytes.windows(b"CRC_TEST_PAYLOAD_923771".len()).position(|w| w == b"CRC_TEST_PAYLOAD_923771").unwrap();
+        bytes[start] ^= 1;
+        std::fs::write(&p, bytes).unwrap();
+        assert!(inspect(&p, false).is_ok());
+        assert!(inspect(&p, true).is_err());
+        let dest = d.path().join("copy.elpx");
+        assert!(backup(&p, &dest).is_err());
+        assert!(!dest.exists());
     }
     #[test] fn rejects_non_project() {
         let d = tempfile::tempdir().unwrap(); let p = d.path().join("p.zip");

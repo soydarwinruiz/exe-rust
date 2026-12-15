@@ -1,4 +1,4 @@
-name: Windows experimental installer
+name: Windows public release
 on:
   push:
     branches: [main]
@@ -6,8 +6,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-experimental-${{ github.ref }}
+  group: windows-release-${{ github.ref }}
   cancel-in-progress: true
+env:
+  RELEASE_VERSION: "0.2.0"
 jobs:
   core:
     strategy:
@@ -76,9 +78,13 @@ jobs:
           if (-not (Test-Path web/app/app.bundle.js)) { throw 'Editor bundle missing' }
           python tools/make_icon.py
           if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
+      - name: Install editor smoke-test driver
+        run: npm install --prefix tools --no-save --no-package-lock playwright-core@1.65.2
       - name: Compile and package Tauri
         shell: pwsh
         run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($version -ne $env:RELEASE_VERSION) { throw 'Release/config version mismatch' }
           npx --yes @tauri-apps/cli@2 build --bundles nsis
           if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
       - name: Stage installer and checksum
@@ -87,12 +93,20 @@ jobs:
           $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)
           if ($installer.Count -ne 1) { throw 'Expected exactly one installer' }
           New-Item -ItemType Directory release | Out-Null
-          Copy-Item -LiteralPath $installer[0].FullName release/eXe-Rust-Lab-0.1.0-x64-setup.exe
-          $hash = (Get-FileHash release/eXe-Rust-Lab-0.1.0-x64-setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  eXe-Rust-Lab-0.1.0-x64-setup.exe" | Set-Content release/SHA256SUMS.txt -Encoding ascii
-      - name: Test silent installation and window launch
+          Copy-Item -LiteralPath $installer[0].FullName release/eXe-Rust-Lab-0.2.0-x64-setup.exe
+          $hash = (Get-FileHash release/eXe-Rust-Lab-0.2.0-x64-setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  eXe-Rust-Lab-0.2.0-x64-setup.exe" | Set-Content release/SHA256SUMS.txt -Encoding ascii
+      - name: Test installed editor and ELPX round trip
         shell: pwsh
-        run: ./tools/smoke-install.ps1 -Installer release/eXe-Rust-Lab-0.1.0-x64-setup.exe
+        run: ./tools/smoke-install.ps1 -Installer release/eXe-Rust-Lab-0.2.0-x64-setup.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: editor-smoke-evidence
+          path: |
+            ${{ runner.temp }}/editor-*.png
+            ${{ runner.temp }}/roundtrip.elpx
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: exe-rust-windows-x64
@@ -109,15 +123,15 @@ jobs:
         with:
           name: exe-rust-windows-x64
           path: release
-      - name: Verify checksum and create experimental pre-release
+      - name: Verify checksum and publish public edition
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd release
           sha256sum -c SHA256SUMS.txt
-          tag="v0.1.0-exp-${GITHUB_SHA:0:8}"
+          tag="v${RELEASE_VERSION}"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists for this commit; leaving assets unchanged."
             exit 0
           fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "eXe Rust Lab 0.1.0 experimental (${GITHUB_SHA:0:8})" --notes "Windows x64. Rust core tests, NSIS install and window-launch smoke test passed. Upstream offline editor bundled from 037791672013ce73d592351c8ed9197dc4113ec4. Editor/import/export parity not yet validated; use copies only. Unsigned installer; no automatic updater. Corresponding source: this repository at $GITHUB_SHA and https://github.com/exelearning/exelearning/tree/037791672013ce73d592351c8ed9197dc4113ec4 (AGPL-3.0-or-later)." ./*.exe SHA256SUMS.txt
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "eXe Rust Lab ${RELEASE_VERSION}" --notes "First public edition of this independent project, limited scope. Windows x64. Rust tests, NSIS installation, installed WebView2 editor edit/save/reopen and native ZIP integrity passed. Upstream offline editor bundled from 037791672013ce73d592351c8ed9197dc4113ec4. Not full parity or an official release of the upstream eXeLearning project. Use copies of important projects. Unsigned installer; no automatic updater. Corresponding source: this repository at $GITHUB_SHA and https://github.com/exelearning/exelearning/tree/037791672013ce73d592351c8ed9197dc4113ec4 (AGPL-3.0-or-later)." ./*.exe SHA256SUMS.txt

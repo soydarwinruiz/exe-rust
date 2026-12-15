@@ -5,3 +5,6 @@ web/
 src-tauri/icons/
 .web-stage-*/
 .web-old-*/
+
+tools/node_modules/
+release/

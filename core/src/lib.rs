@@ -162,7 +162,7 @@ pub fn backup(source: &Path, destination: &Path) -> Result<Report> {
     let mut input = File::open(source)?;
     if input.metadata()?.len() > MAX_ARCHIVE { return Err(invalid("Archivo superior a 2 GiB")); }
     let mut temp = NamedTempFile::new_in(parent)?;
-    let bytes = io::copy(&mut input.by_ref().take(MAX_ARCHIVE + 1), &mut temp)?;
+    let bytes = io::copy(&mut Read::by_ref(&mut input).take(MAX_ARCHIVE + 1), &mut temp)?;
     if bytes > MAX_ARCHIVE { return Err(invalid("Archivo superior a 2 GiB")); }
     temp.flush()?;
     temp.as_file().sync_all()?;

@@ -3,6 +3,7 @@
 use quick_xml::{events::Event, Reader};
 use std::{collections::HashSet, error::Error, fs::File, io::{self, Read, Write}, path::Path};
 use tempfile::NamedTempFile;
+pub mod comparison;
 use zip::ZipArchive;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -106,12 +107,18 @@ fn scan_xml(xml: &[u8], format: &Format) -> Result<Counts> {
 }
 
 pub fn inspect(path: &Path, full: bool) -> Result<Report> {
-    let file = File::open(path)?;
+    let mut file = File::open(path)?;
+    inspect_file(&mut file, full)
+}
+
+fn inspect_file(file: &mut File, full: bool) -> Result<Report> {
+    use std::io::Seek;
+    file.rewind()?;
     let metadata = file.metadata()?;
     if !metadata.is_file() { return Err(invalid("Solo se admiten archivos regulares")); }
     let archive_bytes = metadata.len();
     if archive_bytes > MAX_ARCHIVE { return Err(invalid("Archivo superior al límite de 2 GiB")); }
-    let mut archive = ZipArchive::new(file)?;
+    let mut archive = ZipArchive::new(&mut *file)?;
     let entries = archive.len();
     if entries > MAX_ENTRIES { return Err(invalid("Demasiadas entradas ZIP")); }
     let mut names = HashSet::new();

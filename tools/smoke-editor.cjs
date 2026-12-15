@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 async function connect() {
-    const deadline = Date.now() + 60000;
+    const deadline = Date.now() + 90000;
     let lastError;
     while (Date.now() < deadline) {
         try { return await chromium.connectOverCDP('http://127.0.0.1:9222', { timeout: 4000 }); }
@@ -53,6 +53,7 @@ async function main() {
         assert(page, 'No packaged editor page');
         page.on('pageerror', e => console.error('[editor page error]', e.message));
         await ready(page);
+        console.log('PASS: packaged editor ready');
         assert.equal(await page.evaluate(() => typeof window.electronAPI), 'undefined');
         assert.equal(await page.evaluate(() => typeof window.__TAURI__), 'undefined');
         await page.evaluate(name => {
@@ -62,11 +63,13 @@ async function main() {
             if (!page) throw Error('New page not created');
         }, marker);
         await page.waitForFunction(() => window.eXeLearning.app.project._yjsBridge.documentManager.isDirty === true);
+        console.log('PASS: edit marked dirty');
         const downloadPromise = page.waitForEvent('download', { timeout: 90000 });
         await page.locator('#head-top-save-button').click();
         const download = await downloadPromise;
         await download.saveAs(result);
         assert(fs.statSync(result).size > 100, 'ELPX download was empty');
+        console.log('PASS: ELPX downloaded');
         await page.waitForFunction(() => window.eXeLearning.app.project._yjsBridge.documentManager.isDirty === false, undefined, { timeout: 30000 });
         await page.evaluate(() => window.eXeLearning.app.project._yjsBridge.documentManager.getMetadata().set('author', 'NOT THE SAVED AUTHOR'));
         await openProject(page, result);

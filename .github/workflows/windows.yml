@@ -1,0 +1,123 @@
+name: Windows experimental installer
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-experimental-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path core/Cargo.toml
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: exelearning/exelearning
+          ref: 037791672013ce73d592351c8ed9197dc4113ec4
+          path: upstream
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Build upstream offline editor
+        working-directory: upstream
+        run: |
+          bun install --frozen-lockfile
+          bun run build:static
+      - name: Verify and archive editor
+        run: |
+          test -s upstream/dist/static/index.html
+          test -s upstream/dist/static/app/app.bundle.js
+          test -s upstream/dist/static/data/bundle.json.zst
+          cp upstream/LICENSE upstream/dist/static/LICENSE-upstream.txt
+          cp upstream/THIRD-PARTY-NOTICES.md LICENSE-NOTICE.md upstream/dist/static/
+          git -C upstream rev-parse HEAD > upstream/dist/static/.upstream-revision
+          tar -czf frontend.tar.gz -C upstream/dist/static .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend
+          path: frontend.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  windows:
+    needs: [core, frontend]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend
+      - name: Unpack editor and generate icons
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory web | Out-Null
+          tar -xzf frontend.tar.gz -C web
+          if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+          if ((Get-Content web/.upstream-revision -Raw).Trim() -ne '037791672013ce73d592351c8ed9197dc4113ec4') { throw 'Wrong revision' }
+          if (-not (Test-Path web/app/app.bundle.js)) { throw 'Editor bundle missing' }
+          python tools/make_icon.py
+          if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
+      - name: Compile and package Tauri
+        shell: pwsh
+        run: |
+          npx --yes @tauri-apps/cli@2 build --bundles nsis
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
+      - name: Stage installer and checksum
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)
+          if ($installer.Count -ne 1) { throw 'Expected exactly one installer' }
+          New-Item -ItemType Directory release | Out-Null
+          Copy-Item -LiteralPath $installer[0].FullName release/eXe-Rust-Lab-0.1.0-x64-setup.exe
+          $hash = (Get-FileHash release/eXe-Rust-Lab-0.1.0-x64-setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  eXe-Rust-Lab-0.1.0-x64-setup.exe" | Set-Content release/SHA256SUMS.txt -Encoding ascii
+      - name: Test silent installation and window launch
+        shell: pwsh
+        run: ./tools/smoke-install.ps1 -Installer release/eXe-Rust-Lab-0.1.0-x64-setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe-rust-windows-x64
+          path: release/
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: exe-rust-windows-x64
+          path: release
+      - name: Verify checksum and create experimental pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS.txt
+          tag="v0.1.0-exp-${GITHUB_SHA:0:8}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists for this commit; leaving assets unchanged."
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "eXe Rust Lab 0.1.0 experimental (${GITHUB_SHA:0:8})" --notes "Windows x64. Rust core tests, NSIS install and window-launch smoke test passed. Upstream offline editor bundled from 037791672013ce73d592351c8ed9197dc4113ec4. Editor/import/export parity not yet validated; use copies only. Unsigned installer; no automatic updater. Corresponding source: this repository at $GITHUB_SHA and https://github.com/exelearning/exelearning/tree/037791672013ce73d592351c8ed9197dc4113ec4 (AGPL-3.0-or-later)." ./*.exe SHA256SUMS.txt

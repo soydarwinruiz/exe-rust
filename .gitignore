@@ -1,0 +1,7 @@
+upstream/
+core/target/
+src-tauri/target/
+web/
+src-tauri/icons/
+.web-stage-*/
+.web-old-*/

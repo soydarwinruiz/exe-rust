@@ -31,8 +31,9 @@ fn main() {
             let verify = MenuItemBuilder::with_id("verify", "Verificar integridad").build(app)?;
             let backup = MenuItemBuilder::with_id("backup", "Crear copia verificada").build(app)?;
             let compare = MenuItemBuilder::with_id("compare", "Comparar versiones de proyectos").build(app)?;
+            let audit = MenuItemBuilder::with_id("audit", "Auditar recursos y tamaño").build(app)?;
             let about = MenuItemBuilder::with_id("about", "Acerca de eXe Rust Lab").build(app)?;
-            let tools = SubmenuBuilder::new(app, "Motor Rust").items(&[&inspect, &verify, &backup, &compare]).build()?;
+            let tools = SubmenuBuilder::new(app, "Motor Rust").items(&[&inspect, &verify, &backup, &compare, &audit]).build()?;
             let help = SubmenuBuilder::new(app, "Ayuda").item(&about).build()?;
             app.set_menu(MenuBuilder::new(app).items(&[&tools, &help]).build()?)?;
             let busy = Arc::new(AtomicBool::new(false));
@@ -47,12 +48,13 @@ fn main() {
                 let full = event.id() == "verify";
                 let copying = event.id() == "backup";
                 let comparing = event.id() == "compare";
-                if event.id() != "inspect" && !full && !copying && !comparing { return; }
+                let auditing = event.id() == "audit";
+                if event.id() != "inspect" && !full && !copying && !comparing && !auditing { return; }
                 if busy.swap(true, Ordering::AcqRel) { return; }
                 let app = app.clone();
                 let busy = busy.clone();
                 std::thread::spawn(move || {
-                    if comparing { compare_projects(&app); } else { run_operation(&app, full, copying); }
+                    if comparing { compare_projects(&app); } else if auditing { audit_project(&app); } else { run_operation(&app, full, copying); }
                     busy.store(false, Ordering::Release);
                 });
             });
@@ -95,6 +97,22 @@ fn compare_projects(app: &tauri::AppHandle) {
     let dest = match dest.into_path() { Ok(p) => p, Err(e) => { show_error(app, e.to_string()); return; } };
     match report.save_report(&dest) {
         Ok(()) => { app.dialog().message("Informe guardado. Los proyectos originales no se modificaron.").title("Comparación guardada").blocking_show(); }
+        Err(e) => show_error(app, e.to_string()),
+    }
+}
+
+fn audit_project(app: &tauri::AppHandle) {
+    let Some(file) = app.dialog().file().set_title("Seleccionar proyecto para auditar").add_filter("Proyecto eXeLearning", &["elpx","elp"]).blocking_pick_file() else { return; };
+    let file = match file.into_path() { Ok(p) => p, Err(e) => { show_error(app, e.to_string()); return; } };
+    let report = match exe_rust_core::comparison::audit(&file) {
+        Ok(r) => r, Err(e) => { show_error(app, e.to_string()); return; }
+    };
+    app.dialog().message(report.render(3)).title("Auditor de recursos · SHA-256").blocking_show();
+    if !app.dialog().message("¿Guardar el informe completo de recursos?").title("Exportar informe").buttons(MessageDialogButtons::OkCancel).blocking_show() { return; }
+    let Some(dest) = app.dialog().file().set_title("Guardar auditoría sin sobrescribir").add_filter("Informe de texto", &["txt"]).set_file_name("auditoria-recursos.txt").blocking_save_file() else { return; };
+    let dest = match dest.into_path() { Ok(p) => p, Err(e) => { show_error(app, e.to_string()); return; } };
+    match report.save_report(&dest) {
+        Ok(()) => { app.dialog().message("Informe guardado. El proyecto original no se modificó.").title("Auditoría guardada").blocking_show(); }
         Err(e) => show_error(app, e.to_string()),
     }
 }

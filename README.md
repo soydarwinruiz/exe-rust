@@ -12,6 +12,10 @@ Port experimental e independiente de eXeLearning para Windows, basado en Rust y 
 
 En **Motor Rust → Comparar versiones de proyectos**, selecciona la versión anterior y luego la nueva. El informe muestra cambios en páginas, bloques, iDevices y recursos, y clasifica cada archivo como agregado, eliminado, modificado o idéntico, independientemente de fechas o compresión del ZIP. Permite guardar un informe TXT sin sobrescribir archivos. Es una comparación de paquetes, no un historial automático ni un diff pedagógico de texto. Funciona sin red y no altera los originales.
 
+## Novedad: auditor de recursos y tamaño
+
+En **Motor Rust → Auditar recursos y tamaño**, selecciona un ELPX para conocer el tamaño expandido de sus recursos, los archivos más pesados y los grupos de recursos de contenido idéntico. El informe TXT es exportable y no modifica el proyecto. Los bytes repetidos no son una estimación del ahorro comprimido ni implican que se puedan borrar archivos. Los ELP antiguos se auditan solo dentro de resources/.
+
 ## Windows: compilar localmente
 
 Instalar Git, Bun, Python 3, Rust estable MSVC, Visual Studio Build Tools con Desktop development with C++ y WebView2.
@@ -28,6 +32,7 @@ cargo run --release --manifest-path core/Cargo.toml -- inspect archivo.elpx
 cargo run --release --manifest-path core/Cargo.toml -- verify archivo.elpx
 cargo run --release --manifest-path core/Cargo.toml -- backup archivo.elpx copia.elpx
 cargo run --release --manifest-path core/Cargo.toml -- compare anterior.elpx nueva.elpx informe.txt
+cargo run --release --manifest-path core/Cargo.toml -- audit proyecto.elpx auditoria.txt
 ```
 
 CI compila el editor estático en Ubuntu, prueba el motor en Windows y Linux, empaqueta NSIS y comprueba instalación, inicialización del editor, edición, guardado ELPX, reapertura y verificación de integridad. Publica 0.2.0 con SHA-256 únicamente cuando esas etapas pasan; no sobrescribe versiones existentes. La prueba de ida y vuelta no certifica todos los iDevices ni formatos de exportación. No hay firma Authenticode ni actualización automática todavía.

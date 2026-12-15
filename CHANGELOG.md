@@ -2,6 +2,7 @@
 
 ## 0.2.0
 
+- New offline resource audit: largest resources, identical resource groups by SHA-256, repeated uncompressed bytes, exportable TXT without touching the project.
 - New offline project comparison: SHA-256 of decompressed file contents, counts of additions/deletions/changes, structure metrics, exportable non-overwriting TXT report.
 - CI: use temporary app-scoped HKLM policy on disposable GitHub-hosted runners to address WebView2 Runtime 150+ elevation behavior; remove policy in finally. Release binaries keep debugging disabled.
 - Native Rust archive inspector: rejects case-insensitive duplicate paths, file/directory collisions, unsafe Windows filenames and non-regular input files.

@@ -21,7 +21,7 @@ try {
     foreach ($key in @($argsKey,$dataKey)) {
         if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
         foreach ($name in $names) {
-            if ($null -ne (Get-ItemPropertyValue -LiteralPath $key -Name $name -ErrorAction SilentlyContinue)) {
+            if ((Get-Item -LiteralPath $key).GetValueNames() -contains $name) {
                 throw "Unexpected pre-existing policy: $key / $name"
             }
             $value = if ($key -eq $argsKey) { '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1' } else { $profile }
